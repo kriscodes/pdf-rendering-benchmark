@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "text-100-response-header-delay-v1",
+  "warmupBlocks": 4,
+  "measuredBlocks": 4,
+  "profiles": {
+    "0": { "headerMinimumMs": 0, "headerMaximumMs": 25 },
+    "100": { "headerMinimumMs": 99, "headerMaximumMs": 125 }
+  },
+  "pairs": [[0, 100], [100, 0], [100, 0], [0, 100]],
+  "minimumAcceptedPairs": 2
+}

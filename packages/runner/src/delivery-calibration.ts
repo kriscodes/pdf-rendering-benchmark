@@ -33,7 +33,7 @@ function calibrationLimits(calibration: any) {
 }
 
 /** Audit all paced records together so simultaneous responses cannot each claim a full budget. */
-export function auditPacing(requests: any[], calibration: any) {
+export function auditPacing(requests: any[], calibration: any, responseHeaderDelayMs: number = PACING_PROFILE.responseHeaderDelayMs) {
   assert(Array.isArray(requests), "Requests must be an array");
   const paced = requests.filter(request => request?.paced === true);
   assert(paced.length > 0, "No paced requests to audit");
@@ -46,8 +46,8 @@ export function auditPacing(requests: any[], calibration: any) {
     const requestAt = number(request.requestAtMs, `${label}.requestAtMs`);
     const headersAt = number(request.headersAtMs, `${label}.headersAtMs`);
     const scheduledHeaders = number(request.headersScheduledForMs, `${label}.headersScheduledForMs`);
-    within(scheduledHeaders - requestAt, PACING_PROFILE.responseHeaderDelayMs,
-      PACING_PROFILE.responseHeaderDelayMs, `${label}: header scheduling delay`);
+    within(scheduledHeaders - requestAt, responseHeaderDelayMs,
+      responseHeaderDelayMs, `${label}: header scheduling delay`);
     const headerDelayMs = headersAt - requestAt;
     within(headerDelayMs, limits.minimum, limits.maximum, `${label}: header delay`);
     const planned = bytes(request.bodyBytesPlanned, `${label}.bodyBytesPlanned`);
@@ -97,7 +97,7 @@ export function auditPacing(requests: any[], calibration: any) {
   }
   const lateness = allWrites.map(write => write.writtenAtMs - write.scheduledForMs);
   return {
-    status: "passed", profile: { ...PACING_PROFILE },
+    status: "passed", profile: { ...PACING_PROFILE, responseHeaderDelayMs },
     pacedRequestCount: paced.length, ignoredUnpacedRequestCount: requests.length - paced.length,
     totalBodyBytes: perRequest.reduce((sum, request) => sum + request.bodyBytes, 0),
     writeCount: allWrites.length,
@@ -119,8 +119,9 @@ function requestTarget(url: any): string {
 
 /** Full experiment config; URLs correlate client/server records when supplied. */
 export function auditCalibrationGroup(requests: any[], browserResults: any[], config: any) {
-  assert.deepEqual(config.delivery, PACING_PROFILE, "Calibration delivery profile differs from the server profile");
-  const pacing = auditPacing(requests, config.calibration);
+  const delay = number(config.delivery.responseHeaderDelayMs, "responseHeaderDelayMs");
+  assert.deepEqual(config.delivery, { ...PACING_PROFILE, responseHeaderDelayMs: delay }, "Calibration body profile differs from the server profile");
+  const pacing = auditPacing(requests, config.calibration, delay);
   const paced = requests.filter(request => request?.paced === true);
   assert(Array.isArray(browserResults) && browserResults.length === paced.length,
     "Calibration client/server request counts differ");

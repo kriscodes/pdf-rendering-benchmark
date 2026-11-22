@@ -323,13 +323,17 @@ async function runDeliveryCalibration(browser: Browser, server: Awaited<ReturnTy
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { "output-dir": { type: "string" }, "calibrate-only": { type: "boolean", default: false } } });
+  const { values } = parseArgs({ options: { "output-dir": { type: "string" }, "calibrate-only": { type: "boolean", default: false },
+    "round-two-delay": { type: "string" } } });
+  const roundTwoDelay = values["round-two-delay"];
+  assert(roundTwoDelay === undefined || roundTwoDelay === "0" || roundTwoDelay === "100", "Round two delay must be 0 or 100 ms");
   const parent = path.join(ROOT, "results/raw/controlled-delivery");
   await mkdir(parent, { recursive: true });
   const output = values["output-dir"] ? path.resolve(values["output-dir"]) : await mkdtemp(path.join(parent, "run-"));
   await mkdir(output, { recursive: true });
   assert.equal((await readdir(output)).length, 0, "Evidence directory must be empty");
-  const report: any = { schemaVersion: 1, purpose: values["calibrate-only"] ? "controlled-delivery-calibration-only" : "controlled-delivery-factorial-pilot",
+  const purpose = roundTwoDelay === undefined ? "controlled-delivery-factorial-pilot" : "controlled-delivery-round-two";
+  const report: any = { schemaVersion: 1, purpose: values["calibrate-only"] ? "controlled-delivery-calibration-only" : purpose,
     status: "running", startedAt: new Date().toISOString(), trials: [] };
   const save = () => writeFile(path.join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");
   let browser: Browser | undefined;
@@ -346,6 +350,15 @@ async function main() {
     for (const key of ["metric", "profileId", "timeoutMs", "viewport", "deviceScaleFactor", "scale"]) {
       assert.deepEqual(experiment[key], baseline[key], `Changed baseline control: ${key}`);
     }
+    if (roundTwoDelay !== undefined) {
+      const plan = await json(path.join(ROOT, "experiments/round-two.json"));
+      experiment.id = plan.id;
+      experiment.purpose = purpose;
+      experiment.warmupBlocks = plan.warmupBlocks;
+      experiment.measuredBlocks = plan.measuredBlocks;
+      experiment.delivery.responseHeaderDelayMs = Number(roundTwoDelay);
+      Object.assign(experiment.calibration, plan.profiles[roundTwoDelay]);
+    }
     report.experiment = experiment;
     const { corpus, lock } = await verifyBaseline();
     report.baselineLock = lock; report.corpus = { manifest: corpus.manifest, manifestSha256: corpus.manifestSha256 };
@@ -357,6 +370,7 @@ async function main() {
     report.sourceHashes = {};
     const sources = ["experiments/controlled-delivery.json", "experiments/delivery-preservation-lock.json", "docs/controlled-delivery.md",
       "packages/runner/viewer/partial-loading.mjs", "packages/runner/viewer/index.html"];
+    if (roundTwoDelay !== undefined) sources.push("experiments/round-two.json");
     for (const name of ["controlled-delivery", "delivery-calibration", "delivery-protocol", "paced-server", "partial-network", "protocol", "server"]) {
       sources.push(`packages/runner/src/${name}.ts`, `packages/runner/dist/${name}.js`);
     }
@@ -367,11 +381,12 @@ async function main() {
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, await readFile(path.join(ROOT, filename)));
     }
-    report.controls = { pdfDelivery: "PDF-only 100 ms response-header delay plus shared 125000 B/s charge-before-send body pacing; synthetic application-level profile, not WAN emulation",
+    const delay = experiment.delivery.responseHeaderDelayMs;
+    report.controls = { pdfDelivery: `PDF-only ${delay} ms response-header delay plus shared 125000 B/s charge-before-send body pacing; synthetic application-level profile, not WAN emulation`,
       cache: "fresh context per trial; CDP HTTP cache disabled; no-cache responses; service workers blocked",
       collection: "real dedicated PDF worker; timestamped CDP events; render returned before explicit full-document verification",
       interpretation: "CDP event-accounted bytes and completed Resource Timing entries are not exact physical arrival or unique PDF coverage" };
-    server = await startServer(await loadAssets(corpus.files)); report.origin = server.origin;
+    server = await startServer(await loadAssets(corpus.files), delay); report.origin = server.origin;
     browser = await chromium.launch({ headless: true }); report.environment.chromium = browser.version();
     assert.equal(report.environment.pdfjs, "5.6.205"); assert.equal(report.environment.playwright, "1.62.1");
     assert.equal(report.environment.chromium, "151.0.7922.34");
@@ -430,7 +445,7 @@ async function main() {
         assert(trial.render.documentLoadedMs <= trial.render.pageLoadedMs && trial.render.pageLoadedMs <= trial.render.firstPageRenderMs);
         assert.equal(trial.workers.filter((worker: string) => worker.endsWith("/pdfjs/build/pdf.worker.mjs")).length, 1);
         await awaitServerRequests(server, requestStart, experiment.timeoutMs);
-        trial.pacing = auditPacing(server.requests.slice(requestStart).filter(request => request.paced), experiment.calibration);
+        trial.pacing = auditPacing(server.requests.slice(requestStart).filter(request => request.paced), experiment.calibration, delay);
         if (entry.phase === "measured" && entry.block === 1) {
           trial.sample = `samples/${entry.condition}-page-001.png`;
           await writeFile(path.join(output, trial.sample), Buffer.from(png.split(",")[1]!, "base64"));

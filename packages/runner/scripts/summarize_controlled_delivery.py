@@ -77,9 +77,9 @@ def statistics(values: list[float]) -> dict:
     }
 
 
-def expected_schedule() -> list[dict]:
+def expected_schedule(warmup_blocks=4, measured_blocks=12) -> list[dict]:
     result = []
-    for phase, count in (("warmup", 4), ("measured", 12)):
+    for phase, count in (("warmup", warmup_blocks), ("measured", measured_blocks)):
         for block in range(1, count + 1):
             for position, code in enumerate(ROWS[(block - 1) % 4], 1):
                 condition, variant, range_enabled = CONDITIONS[code]
@@ -91,13 +91,13 @@ def expected_schedule() -> list[dict]:
     return result
 
 
-def summarize(trials: list[dict]) -> dict:
+def summarize(trials: list[dict], warmup_blocks=4, measured_blocks=12) -> dict:
     measured = [trial for trial in trials if trial["phase"] == "measured"]
     blocks = [{
         code: next(trial["render"]["firstPageRenderMs"] for trial in measured
                    if trial["block"] == block and trial["condition"] == metadata[0])
         for code, metadata in CONDITIONS.items()
-    } for block in range(1, 13)]
+    } for block in range(1, measured_blocks + 1)]
 
     def contrast(definition, operation):
         values = [{"block": index + 1, "differenceMs": operation(block)} for index, block in enumerate(blocks)]
@@ -106,7 +106,7 @@ def summarize(trials: list[dict]) -> dict:
     return {
         "interpretation": "Descriptive statistics only; no inferential significance claim.",
         "quantileMethod": "linear interpolation at (n - 1) * q",
-        "measuredBlocks": 12, "excludedWarmupBlocks": 4,
+        "measuredBlocks": measured_blocks, "excludedWarmupBlocks": warmup_blocks,
         "byCondition": {metadata[0]: statistics([
             trial["render"]["firstPageRenderMs"] for trial in measured if trial["condition"] == metadata[0]
         ]) for metadata in CONDITIONS.values()},
@@ -308,19 +308,29 @@ def calibration_audit(record: dict, experiment: dict) -> dict:
     return {"stage": record["stage"], "passed": True, "groups": summaries}
 
 
-def audit_report(report_path: Path) -> dict:
+def audit_report(report_path: Path, *, round_two_delay: int | None = None) -> dict:
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    require(report["status"] == "passed" and report["purpose"] == "controlled-delivery-factorial-pilot", "Only a complete passed factorial report can be exported")
+    expected_experiment = json.loads((ROOT / "experiments/controlled-delivery.json").read_text())
+    purpose = "controlled-delivery-factorial-pilot"
+    if round_two_delay is not None:
+        plan = json.loads((ROOT / "experiments/round-two.json").read_text())
+        purpose = "controlled-delivery-round-two"
+        expected_experiment.update(id=plan["id"], purpose=purpose, warmupBlocks=plan["warmupBlocks"], measuredBlocks=plan["measuredBlocks"])
+        expected_experiment["delivery"]["responseHeaderDelayMs"] = round_two_delay
+        expected_experiment["calibration"].update(plan["profiles"][str(round_two_delay)])
+        require("experiments/round-two.json" in report["sourceHashes"], "Round two provenance is missing the plan")
+    require(report["status"] == "passed" and report["purpose"] == purpose, "Only a complete passed factorial report can be exported")
     require(report["baselineAndCorpusUnchanged"] and report["experimentSourcesUnchanged"], "Run did not preserve inputs")
     experiment = report["experiment"]
-    equal(experiment, json.loads((ROOT / "experiments/controlled-delivery.json").read_text()), "declared experiment configuration")
+    equal(experiment, expected_experiment, "declared experiment configuration")
     equal(report["baselineLock"], json.loads((ROOT / "experiments/delivery-preservation-lock.json").read_text()), "preservation lock")
-    require(experiment["warmupBlocks"] == 4 and experiment["measuredBlocks"] == 12, "Unexpected experiment block counts")
-    equal(experiment["delivery"], {"responseHeaderDelayMs": 100, "bytesPerSecond": 125000, "maxQuantumBytes": 2048}, "delivery profile")
+    warmup_blocks, measured_blocks = experiment["warmupBlocks"], experiment["measuredBlocks"]
+    equal(experiment["delivery"], {"responseHeaderDelayMs": 100 if round_two_delay is None else round_two_delay,
+                                   "bytesPerSecond": 125000, "maxQuantumBytes": 2048}, "delivery profile")
     require(experiment["pdfjs"]["rangeChunkSize"] == 16384, "Chunk size changed")
-    schedule = expected_schedule()
+    schedule = expected_schedule(warmup_blocks, measured_blocks)
     equal(report["schedule"], schedule, "recorded schedule")
-    require(len(report["trials"]) == 64, "Missing or extra trials")
+    require(len(report["trials"]) == len(schedule), "Missing or extra trials")
     baseline_checks, source_checks = [], []
     for filename, expected in report["baselineLock"]["sourceHashes"].items():
         require(sha256(ROOT / filename) == expected, f"Preserved source changed: {filename}")
@@ -406,6 +416,10 @@ def audit_report(report_path: Path) -> dict:
             "cdpAfterRenderDataBytes": net["buckets"]["after"]["reportedDataBytes"],
             "cdpTotalReportedBodyBytes": sum(request["reportedBodyBytes"] for request in net["requests"]),
             "rangeRequestCount": ranges, "observed206Count": partials,
+            **({"rangeRequestsStartedAtOrBeforeRender": sum(
+                request["observedRange"] and classify(request["start"], bounds) == "at-or-before"
+                for request in net["requests"]
+            )} if round_two_delay is not None else {}),
             "initial200FinishedAtOrBeforeRender": initial[0]["finishClass"] == "at-or-before",
             "initial200FinishUncertain": initial[0]["finishClass"] == "uncertain",
             "initial200FinishedAfterRender": initial[0]["finishClass"] == "after",
@@ -419,14 +433,14 @@ def audit_report(report_path: Path) -> dict:
             "pacingHeaderMaximumMs": pacing["headerMaximumMs"], "maximumWriteLatenessMs": pacing["maximumWriteLatenessMs"],
             "preAndPostCalibrationPassed": True, "preservationAndSourceHashesPassed": True,
         })
-    computed_summary = summarize(report["trials"])
+    computed_summary = summarize(report["trials"], warmup_blocks, measured_blocks)
     equal(report["summary"], computed_summary, "independently recomputed descriptive summary")
     return {
         "schemaVersion": 1, "purpose": "independent-controlled-delivery-audit-and-descriptive-analysis",
         "auditStatus": "passed", "reportPath": str(report_path), "reportSha256": sha256(report_path),
         "analysisScriptSha256": sha256(Path(__file__)), "environment": report["environment"], "experiment": experiment,
         "sourceHashes": report["sourceHashes"], "preservedSourceHashes": report["baselineLock"]["sourceHashes"],
-        "verification": {"trialCount": 64, "warmupTrials": 16, "measuredTrials": 48,
+        "verification": {"trialCount": len(schedule), "warmupTrials": 4 * warmup_blocks, "measuredTrials": 4 * measured_blocks,
                          "preservedSourceFiles": len(baseline_checks), "executedSourceSnapshotFiles": len(source_checks),
                          "corpusManifestSha256": sha256(manifest_path), "summaryRecomputedIndependently": True},
         "observerProbe": {"passed": True, "known206Responses": 2, "bytesPerResponse": 4096, "clockWidthMs": probe["clock"]["widthMs"]},

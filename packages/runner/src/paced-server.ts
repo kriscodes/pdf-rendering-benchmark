@@ -85,10 +85,12 @@ function parseRange(header: string | undefined, length: number): ByteRange {
  * The delay is an artificial response-header delay, not a claim of simulated
  * round-trip latency. Times use this Node process's performance.now() clock.
  */
-export async function startPacedServer(assets: Map<string, PacedAsset>): Promise<{
+export async function startPacedServer(
+  assets: Map<string, PacedAsset>, responseHeaderDelayMs: number = PACING_PROFILE.responseHeaderDelayMs,
+): Promise<{
   origin: string;
   requests: PacedRequestRecord[];
-  profile: typeof PACING_PROFILE;
+  profile: Omit<typeof PACING_PROFILE, "responseHeaderDelayMs"> & { responseHeaderDelayMs: number };
   close: () => Promise<void>;
 }> {
   const requests: PacedRequestRecord[] = [];
@@ -237,7 +239,7 @@ export async function startPacedServer(assets: Map<string, PacedAsset>): Promise
       responseBytes: bodyBytesPlanned, completed: false,
       paced, contentRange: headers["Content-Range"] ?? null,
       bodyBytesPlanned, bodyBytesWritten: 0, canceled: false,
-      requestAtMs, headersScheduledForMs: requestAtMs + (paced ? PACING_PROFILE.responseHeaderDelayMs : 0),
+      requestAtMs, headersScheduledForMs: requestAtMs + (paced ? responseHeaderDelayMs : 0),
       headersAtMs: null, bodyStartedAtMs: null, endAtMs: null,
       completedAtMs: null, canceledAtMs: null, writes: [],
     };
@@ -293,7 +295,7 @@ export async function startPacedServer(assets: Map<string, PacedAsset>): Promise
   });
   const { port } = server.address() as AddressInfo;
   return {
-    origin: `http://127.0.0.1:${port}`, requests, profile: PACING_PROFILE,
+    origin: `http://127.0.0.1:${port}`, requests, profile: { ...PACING_PROFILE, responseHeaderDelayMs },
     close: () => {
       closePromise ??= new Promise<void>((resolve, reject) => {
         closing = true;
