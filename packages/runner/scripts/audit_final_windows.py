@@ -234,7 +234,7 @@ def validate_ledger(ledger: dict, plan: dict, plan_path: Path, output: Path, win
     if ledger.get("nodeSha256") is not None:
         digest_matches(resolve(ledger["nodeExecutable"]), ledger["nodeSha256"], "Node executable")
     else:
-        require(not ledger.get("attempts") and ledger["status"] in ("aborted", "interrupted"), "Missing Node identity on an executed window")
+        require(not ledger.get("attempts") and ledger["status"] in ("missed", "aborted", "interrupted"), "Missing Node identity on an executed window")
     attempts = ledger.get("attempts")
     require(isinstance(attempts, list) and len(attempts) <= 2, "Invalid invocation count")
     require([attempt.get("id") for attempt in attempts] == list(RUNNERS)[:len(attempts)] and

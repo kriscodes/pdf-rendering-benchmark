@@ -129,6 +129,17 @@ class FinalWindowAuditTests(unittest.TestCase):
                 bad = copy.deepcopy(ledger); bad["preservationChecks"][0]["activeRunners"] = ["other runner"]
                 with self.assertRaisesRegex(ValueError, "preservation/runtime"):
                     audit.validate_ledger(bad, plan, plan_path, output, window)
+                for claimed_at in ("17:59:45", "18:00:00"):
+                    with self.subTest(claimed_at=claimed_at):
+                        claim["claimedAt"] = f"2026-11-18T{claimed_at}Z"
+                        missed = {**ledger, "status": "missed", "startedAt": claim["claimedAt"],
+                                  "admittedAt": None, "nodeExecutable": None, "nodeSha256": None,
+                                  "nodeVersion": None, "attempts": [], "unattemptedRunners": list(audit.RUNNERS)}
+                        audit.validate_ledger(missed, plan, plan_path, output, window)
+                        with self.assertRaisesRegex(ValueError, "Missing Node identity"):
+                            audit.validate_ledger({**missed, "attempts": ledger["attempts"]}, plan, plan_path, output, window)
+                        with self.assertRaisesRegex(ValueError, "Missed window contains"):
+                            audit.validate_ledger({**missed, "admittedAt": claim["claimedAt"]}, plan, plan_path, output, window)
 
 
 if __name__ == "__main__":
