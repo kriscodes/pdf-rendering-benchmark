@@ -120,7 +120,7 @@ function requestTarget(url: any): string {
 /** Full experiment config; URLs correlate client/server records when supplied. */
 export function auditCalibrationGroup(requests: any[], browserResults: any[], config: any) {
   const delay = number(config.delivery.responseHeaderDelayMs, "responseHeaderDelayMs");
-  assert.deepEqual(config.delivery, { ...PACING_PROFILE, responseHeaderDelayMs: delay }, "Calibration body profile differs from the server profile");
+  assert.deepEqual(config.delivery, { ...PACING_PROFILE, responseHeaderDelayMs: delay }, "Calibration delivery profile differs from the server profile");
   const pacing = auditPacing(requests, config.calibration, delay);
   const paced = requests.filter(request => request?.paced === true);
   assert(Array.isArray(browserResults) && browserResults.length === paced.length,
